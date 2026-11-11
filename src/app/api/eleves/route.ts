@@ -28,6 +28,8 @@ export async function GET(req: NextRequest) {
     if (section) {
       if (section === "needs_update" || section === "Sciences") {
         whereClause.section = "Sciences";
+      } else if (section === "none") {
+        whereClause.section = null;
       } else {
         whereClause.section = section;
       }

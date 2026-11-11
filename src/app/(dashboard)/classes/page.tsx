@@ -19,6 +19,8 @@ import {
 import { motion, AnimatePresence } from "framer-motion";
 import TouchSelect from "@/components/TouchSelect";
 import LegacySectionBanner from "@/components/LegacySectionBanner";
+import StudentAssignmentSelector from "@/components/StudentAssignmentSelector";
+import StudentMultiSelectPanel from "@/components/StudentMultiSelectPanel";
 import {
   LEVELS,
   SECTIONS,
@@ -43,12 +45,26 @@ export default function ClassesPage() {
   const [formCustomName, setFormCustomName] = useState("");
   const [creating, setCreating] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [createCandidateStudents, setCreateCandidateStudents] = useState<any[]>([]);
+  const [createSelectedStudentIds, setCreateSelectedStudentIds] = useState<string[]>([]);
+  const [createCandidatesLoading, setCreateCandidatesLoading] = useState(false);
 
-  // Vue détaillée / Gestion des élèves d'une classe
+  // Vue détaillée / Gestion des élèves d'une classe (Tiroir)
   const [activeClass, setActiveClass] = useState<any | null>(null);
   const [eligibleStudents, setEligibleStudents] = useState<any[]>([]);
-  const [selectedStudentToAdd, setSelectedStudentToAdd] = useState("");
+  const [activeClassSelectedStudentIds, setActiveClassSelectedStudentIds] = useState<string[]>([]);
+  const [assigningActiveStudents, setAssigningActiveStudents] = useState(false);
+  const [assignSuccessMsg, setAssignSuccessMsg] = useState<string | null>(null);
   const [classDetailLoading, setClassDetailLoading] = useState(false);
+  const [isStudentSelectorOpen, setIsStudentSelectorOpen] = useState(false);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (toastMessage) {
+      const timer = setTimeout(() => setToastMessage(null), 4000);
+      return () => clearTimeout(timer);
+    }
+  }, [toastMessage]);
 
   // Modifier / Renommer une classe
   const [editingClass, setEditingClass] = useState<any | null>(null);
@@ -57,6 +73,9 @@ export default function ClassesPage() {
   const [editSection, setEditSection] = useState("");
   const [editError, setEditError] = useState<string | null>(null);
   const [updating, setUpdating] = useState(false);
+  const [editCandidateStudents, setEditCandidateStudents] = useState<any[]>([]);
+  const [editSelectedStudentIds, setEditSelectedStudentIds] = useState<string[]>([]);
+  const [editCandidatesLoading, setEditCandidatesLoading] = useState(false);
 
   const fetchClasses = async () => {
     setLoading(true);
@@ -92,9 +111,54 @@ export default function ClassesPage() {
     fetchAll();
   }, []);
 
+  const fetchCreateCandidates = async (lvl: string, sec: string) => {
+    setCreateCandidatesLoading(true);
+    try {
+      const isSecNeeded = levelHasSection(lvl);
+      const params = new URLSearchParams();
+      params.set("level", lvl);
+      if (isSecNeeded && sec) {
+        params.set("section", sec);
+      } else if (!isSecNeeded) {
+        params.set("section", "none");
+      }
+      params.set("archived", "false");
+      const res = await fetch(`/api/eleves?${params.toString()}`);
+      const data = await res.json();
+      setCreateCandidateStudents(data.students || []);
+    } catch (err) {
+      console.error("Erreur chargement candidats classe:", err);
+      setCreateCandidateStudents([]);
+    } finally {
+      setCreateCandidatesLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (modalOpen) {
+      fetchCreateCandidates(formLevel, formSection);
+    }
+  }, [modalOpen, formLevel, formSection]);
+
+  const fetchEditCandidates = async (clsId: string) => {
+    setEditCandidatesLoading(true);
+    try {
+      const res = await fetch(`/api/classes/${clsId}/students`);
+      const data = await res.json();
+      setEditCandidateStudents(data.students || []);
+    } catch (err) {
+      console.error(err);
+      setEditCandidateStudents([]);
+    } finally {
+      setEditCandidatesLoading(false);
+    }
+  };
+
   const openClassDetails = async (cls: any) => {
     setActiveClass(cls);
     setClassDetailLoading(true);
+    setActiveClassSelectedStudentIds([]);
+    setAssignSuccessMsg(null);
     try {
       // Recharger la classe avec ses élèves
       const res = await fetch(`/api/classes/${cls.id}`);
@@ -107,7 +171,6 @@ export default function ClassesPage() {
       const eligRes = await fetch(`/api/classes/${cls.id}/students`);
       const eligData = await eligRes.json();
       setEligibleStudents(eligData.students || []);
-      setSelectedStudentToAdd("");
     } catch (err) {
       console.error(err);
     } finally {
@@ -129,6 +192,7 @@ export default function ClassesPage() {
           level: formLevel,
           section: isSectionNeeded ? formSection : null,
           name: formCustomName || undefined,
+          studentIds: createSelectedStudentIds,
         }),
       });
 
@@ -141,6 +205,7 @@ export default function ClassesPage() {
 
       setModalOpen(false);
       setFormCustomName("");
+      setCreateSelectedStudentIds([]);
       fetchAll();
     } catch {
       setFormError("Erreur serveur");
@@ -149,20 +214,32 @@ export default function ClassesPage() {
     }
   };
 
-  const handleAddStudentToClass = async () => {
-    if (!selectedStudentToAdd || !activeClass) return;
+  const handleBatchAssignToClass = async () => {
+    if (!activeClass || activeClassSelectedStudentIds.length === 0) return;
+    setAssigningActiveStudents(true);
+    setAssignSuccessMsg(null);
     try {
       const res = await fetch(`/api/classes/${activeClass.id}/students`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ studentId: selectedStudentToAdd }),
+        body: JSON.stringify({ studentIds: activeClassSelectedStudentIds }),
       });
+      const data = await res.json();
       if (res.ok) {
-        openClassDetails(activeClass);
+        setAssignSuccessMsg(
+          `${activeClassSelectedStudentIds.length} élève(s) affecté(s) avec succès !`
+        );
+        setActiveClassSelectedStudentIds([]);
+        await openClassDetails(activeClass);
         fetchAll();
+      } else {
+        alert(data.error || "Erreur lors de l'affectation");
       }
     } catch (err) {
       console.error(err);
+      alert("Erreur réseau lors de l'affectation");
+    } finally {
+      setAssigningActiveStudents(false);
     }
   };
 
@@ -189,6 +266,8 @@ export default function ClassesPage() {
     setEditLevel(cls.level);
     setEditSection(isLegacySection(cls.section) ? "" : (cls.section || ""));
     setEditError(null);
+    setEditSelectedStudentIds([]);
+    fetchEditCandidates(cls.id);
   };
 
   const handleUpdateClass = async (e: React.FormEvent) => {
@@ -207,6 +286,7 @@ export default function ClassesPage() {
           level: editLevel,
           section: isSectionNeeded ? editSection : null,
           updateStudents: true,
+          studentIds: editSelectedStudentIds,
         }),
       });
 
@@ -220,12 +300,7 @@ export default function ClassesPage() {
       setEditingClass(null);
       fetchAll();
       if (activeClass?.id === editingClass.id) {
-        setActiveClass((prev: any) => ({
-          ...prev,
-          name: data.class?.name || editName.trim(),
-          level: editLevel,
-          section: isSectionNeeded ? editSection : null,
-        }));
+        await openClassDetails(editingClass);
       }
     } catch {
       setEditError("Erreur serveur lors de la mise à jour");
@@ -270,6 +345,30 @@ export default function ClassesPage() {
 
   return (
     <div className="space-y-6 pb-28 md:pb-8">
+      {/* Toast de confirmation après ajout d'élèves */}
+      <AnimatePresence>
+        {toastMessage && (
+          <motion.div
+            initial={{ opacity: 0, y: -20, scale: 0.95 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -20, scale: 0.95 }}
+            data-testid="classes-success-toast"
+            className="fixed top-5 right-5 sm:right-8 z-[90] max-w-md p-4 rounded-2xl bg-emerald-600 text-white shadow-xl flex items-center justify-between gap-3 text-xs sm:text-sm font-semibold"
+          >
+            <div className="flex items-center gap-2.5">
+              <Check className="w-5 h-5 shrink-0" />
+              <span>{toastMessage}</span>
+            </div>
+            <button
+              onClick={() => setToastMessage(null)}
+              className="p-1 hover:bg-emerald-700/60 rounded-lg text-emerald-100 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* BANDEAU SI SCIENCES DÉTECTÉ */}
       <LegacySectionBanner legacyInfo={legacyInfo} onSuccess={fetchAll} />
 
@@ -292,6 +391,7 @@ export default function ClassesPage() {
             setFormSection("");
             setFormCustomName("");
             setFormError(null);
+            setCreateSelectedStudentIds([]);
             setModalOpen(true);
           }}
           className="flex items-center justify-center gap-2 px-5 py-3 rounded-2xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white font-semibold text-sm shadow-colored-primary transition cursor-pointer"
@@ -446,7 +546,7 @@ export default function ClassesPage() {
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="w-full max-w-md p-6 rounded-3xl glass-card bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl max-h-[90dvh] overflow-y-auto"
+              className="w-full max-w-lg p-6 rounded-3xl glass-card bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl max-h-[90dvh] overflow-y-auto"
             >
               <div className="flex items-center justify-between mb-4">
                 <h3 className="text-lg font-bold text-slate-900 dark:text-white">
@@ -479,6 +579,7 @@ export default function ClassesPage() {
                       if (!levelHasSection(val)) {
                         setFormSection("");
                       }
+                      setCreateSelectedStudentIds([]);
                     }}
                     options={LEVELS.map((lvl) => ({ value: lvl, label: lvl }))}
                   />
@@ -497,7 +598,10 @@ export default function ClassesPage() {
                       <TouchSelect
                         title="Sélectionner une section"
                         value={formSection}
-                        onChange={(val) => setFormSection(val)}
+                        onChange={(val) => {
+                          setFormSection(val);
+                          setCreateSelectedStudentIds([]);
+                        }}
                         placeholder="Sélectionner une section..."
                         options={[
                           { value: "", label: "Sélectionner une section..." },
@@ -524,6 +628,22 @@ export default function ClassesPage() {
                   </p>
                 </div>
 
+                {/* Sélecteur d'élèves dès la création de la classe */}
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Affecter des élèves dès la création
+                  </label>
+                  <StudentAssignmentSelector
+                    students={createCandidateStudents}
+                    selectedIds={createSelectedStudentIds}
+                    onSelectionChange={setCreateSelectedStudentIds}
+                    targetLevel={formLevel}
+                    targetSection={isFormSectionAllowed ? formSection : null}
+                    title="Élèves compatibles"
+                    loading={createCandidatesLoading}
+                  />
+                </div>
+
                 <div className="flex justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
                   <button
                     type="button"
@@ -535,10 +655,14 @@ export default function ClassesPage() {
                   <button
                     type="submit"
                     disabled={creating}
-                    className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shadow-colored-primary flex items-center gap-1.5 cursor-pointer"
+                    className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-bold shadow-colored-primary flex items-center gap-1.5 cursor-pointer"
                   >
                     {creating && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                    <span>Créer la classe</span>
+                    <span>
+                      {createSelectedStudentIds.length > 0
+                        ? `Créer et affecter (${createSelectedStudentIds.length} élève${createSelectedStudentIds.length > 1 ? "s" : ""})`
+                        : "Créer la classe"}
+                    </span>
                   </button>
                 </div>
               </form>
@@ -555,7 +679,7 @@ export default function ClassesPage() {
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="w-full max-w-md p-6 rounded-3xl glass-card bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl max-h-[90dvh] overflow-y-auto"
+              className="w-full max-w-lg p-6 rounded-3xl glass-card bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl max-h-[90dvh] overflow-y-auto"
             >
               <div className="flex items-center justify-between mb-4">
                 <div className="flex items-center gap-2">
@@ -595,6 +719,7 @@ export default function ClassesPage() {
                       if (!levelHasSection(val)) {
                         setEditSection("");
                       }
+                      setEditSelectedStudentIds([]);
                     }}
                     options={LEVELS.map((lvl) => ({ value: lvl, label: lvl }))}
                   />
@@ -613,7 +738,10 @@ export default function ClassesPage() {
                       <TouchSelect
                         title="Section autorisée"
                         value={editSection}
-                        onChange={(val) => setEditSection(val)}
+                        onChange={(val) => {
+                          setEditSection(val);
+                          setEditSelectedStudentIds([]);
+                        }}
                         placeholder="Choisir une section..."
                         options={[
                           { value: "", label: "Choisir une section..." },
@@ -639,6 +767,23 @@ export default function ClassesPage() {
                   </p>
                 </div>
 
+                {/* Sélecteur d'élèves compatibles en modification */}
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Affecter des élèves compatibles
+                  </label>
+                  <StudentAssignmentSelector
+                    students={editCandidateStudents}
+                    selectedIds={editSelectedStudentIds}
+                    onSelectionChange={setEditSelectedStudentIds}
+                    targetLevel={editLevel}
+                    targetSection={isEditSectionAllowed ? editSection : null}
+                    currentClassId={editingClass.id}
+                    title="Élèves disponibles"
+                    loading={editCandidatesLoading}
+                  />
+                </div>
+
                 <div className="flex gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
                   <button
                     type="button"
@@ -654,7 +799,11 @@ export default function ClassesPage() {
                     className="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shadow-colored-primary flex items-center justify-center gap-1.5"
                   >
                     {updating && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                    <span>Enregistrer</span>
+                    <span>
+                      {editSelectedStudentIds.length > 0
+                        ? `Enregistrer (+${editSelectedStudentIds.length} élève${editSelectedStudentIds.length > 1 ? "s" : ""})`
+                        : "Enregistrer"}
+                    </span>
                   </button>
                 </div>
               </form>
@@ -701,42 +850,52 @@ export default function ClassesPage() {
                   </button>
                 </div>
 
-                {/* Ajouter un élève dans la classe */}
-                <div className="p-4 rounded-2xl bg-indigo-50/50 dark:bg-indigo-950/20 border border-indigo-100 dark:border-indigo-900/50 my-4 space-y-3">
-                  <div className="text-xs font-bold text-indigo-900 dark:text-indigo-300">
-                    Ajouter un élève compatible à cette classe :
+                {/* Message de succès d'affectation */}
+                {assignSuccessMsg && (
+                  <div className="my-3 p-3 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-semibold flex items-center gap-2">
+                    <Check className="w-4 h-4 shrink-0" />
+                    <span>{assignSuccessMsg}</span>
                   </div>
-                  <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
-                    <div className="flex-1 min-w-0">
-                      <TouchSelect
-                        title="Sélectionner un élève"
-                        value={selectedStudentToAdd}
-                        onChange={(val) => setSelectedStudentToAdd(val)}
-                        placeholder="Sélectionner un élève disponible..."
-                        options={[
-                          { value: "", label: "Sélectionner un élève disponible..." },
-                          ...eligibleStudents.map((st) => ({
-                            value: st.id,
-                            label: `${st.lastName} ${st.firstName} (${st.parentPhone})`,
-                          })),
-                        ]}
-                      />
+                )}
+
+                {/* Bouton pour ajouter des élèves à cette classe */}
+                <div className="my-4">
+                  <button
+                    type="button"
+                    onClick={() => setIsStudentSelectorOpen(true)}
+                    data-testid="open-student-selector-btn"
+                    className="w-full py-3.5 px-4 rounded-2xl bg-indigo-600 hover:bg-indigo-500 active:scale-[0.99] text-white font-bold text-xs sm:text-sm flex items-center justify-between transition cursor-pointer shadow-colored-primary"
+                  >
+                    <div className="flex items-center gap-2">
+                      <UserPlus className="w-4 h-4" />
+                      <span>Ajouter des élèves à cette classe</span>
                     </div>
-                    <button
-                      onClick={handleAddStudentToClass}
-                      disabled={!selectedStudentToAdd}
-                      className="px-4 py-3 sm:py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1 shrink-0 transition"
-                    >
-                      <UserPlus className="w-3.5 h-3.5" />
-                      <span>Ajouter</span>
-                    </button>
-                  </div>
-                  {eligibleStudents.length === 0 && (
-                    <p className="text-[11px] text-slate-400">
-                      Tous les élèves de ce niveau et de cette section sont déjà affectés.
-                    </p>
-                  )}
+                    <span className="px-2.5 py-1 rounded-xl bg-white/20 text-white text-xs font-semibold">
+                      {eligibleStudents.length} disponible{eligibleStudents.length > 1 ? "s" : ""}
+                    </span>
+                  </button>
                 </div>
+
+                {/* Panneau de sélection multiple d'élèves (Bottom sheet sur mobile, modal centré sur desktop) */}
+                <StudentMultiSelectPanel
+                  isOpen={isStudentSelectorOpen}
+                  onClose={() => setIsStudentSelectorOpen(false)}
+                  classItem={{
+                    id: activeClass.id,
+                    name: activeClass.name,
+                    level: activeClass.level,
+                    section: activeClass.section,
+                  }}
+                  students={eligibleStudents}
+                  loading={classDetailLoading}
+                  onSuccess={async (addedCount, className) => {
+                    setToastMessage(
+                      `${addedCount} élève${addedCount > 1 ? "s ajoutés" : " ajouté"} à ${className}`
+                    );
+                    await openClassDetails(activeClass);
+                    fetchClasses();
+                  }}
+                />
 
                 {/* Liste des élèves de la classe */}
                 <div className="space-y-2 mt-4">

@@ -9,7 +9,7 @@
     "start": "next start -p 3000",
     "worker": "node dist/worker.js",
     "lint": "next lint",
-    "test": "tsx tests/worker-balance.test.ts && tsx tests/worker-startup.test.ts && tsx tests/e2e-workflow.test.ts",
+    "test": "tsx tests/classes-selection.test.ts && tsx tests/worker-balance.test.ts && tsx tests/worker-startup.test.ts && tsx tests/e2e-workflow.test.ts",
     "db:push": "prisma db push",
     "db:seed": "tsx prisma/seed.ts"
   },

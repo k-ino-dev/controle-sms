@@ -144,14 +144,60 @@ export async function PUT(
       targetSection !== existingClass.section &&
       existingClass.enrollments.length > 0
     ) {
-      const studentIds = existingClass.enrollments.map((e) => e.studentId);
+      const enrolledStudentIds = existingClass.enrollments.map((e) => e.studentId);
       await prisma.student.updateMany({
-        where: { id: { in: studentIds } },
+        where: { id: { in: enrolledStudentIds } },
         data: { section: targetSection },
       });
     }
 
-    return NextResponse.json({ success: true, class: updated });
+    // Si une liste d'élèves à affecter est fournie
+    if (Array.isArray(body.studentIds)) {
+      const targetStudentIds: string[] = body.studentIds.filter(
+        (id: unknown): id is string => typeof id === "string" && id.trim().length > 0
+      );
+
+      if (targetStudentIds.length > 0) {
+        const candidateStudents = await prisma.student.findMany({
+          where: { id: { in: targetStudentIds } },
+        });
+
+        const incompatible = candidateStudents.filter(
+          (s) => s.level !== targetLevel || s.section !== (targetSection || null) || s.isArchived
+        );
+
+        if (incompatible.length > 0) {
+          return NextResponse.json(
+            { error: `Le niveau ou la section de ${incompatible.length} élève(s) ne correspond pas à cette classe` },
+            { status: 400 }
+          );
+        }
+
+        await prisma.enrollment.deleteMany({
+          where: { studentId: { in: targetStudentIds } },
+        });
+
+        for (const sId of targetStudentIds) {
+          await prisma.enrollment.create({
+            data: {
+              classId: params.id,
+              studentId: sId,
+            },
+          });
+        }
+      }
+    }
+
+    const reloaded = await prisma.class.findUnique({
+      where: { id: params.id },
+      include: {
+        enrollments: {
+          include: { student: true },
+        },
+      },
+    });
+
+    return NextResponse.json({ success: true, class: reloaded || updated });
   } catch (error) {
     console.error("Erreur modification classe :", error);
     return NextResponse.json({ error: "Erreur modification" }, { status: 500 });

@@ -92,6 +92,7 @@ export const classSchema = z
       errorMap: () => ({ message: "Veuillez sélectionner un niveau valide" }),
     }),
     section: z.string().nullable().optional(),
+    studentIds: z.array(z.string()).optional(),
   })
   .superRefine((data, ctx) => {
     const hasSection = levelHasSection(data.level);
