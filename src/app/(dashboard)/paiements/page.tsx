@@ -14,6 +14,7 @@ import {
   Sparkles,
   ChevronDown,
   AlertTriangle,
+  Check,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import confetti from "canvas-confetti";
@@ -36,6 +37,24 @@ const monthLabelsShort: Record<string, string> = {
   juin: "Juin",
 };
 
+const roundMoney = (val: number) => Math.round(val * 100) / 100;
+
+const capitalizeMonth = (month: string) =>
+  month.charAt(0).toUpperCase() + month.slice(1);
+
+const formatMonthsList = (months: string[]) =>
+  months.map(capitalizeMonth).join(", ");
+
+const getMonthRemaining = (student: any, month: string): number => {
+  const monthData = student?.months?.[month];
+  const due = monthData?.dueAmount ?? student?.monthlyTarif ?? 100;
+  const paid = monthData?.paidAmount ?? 0;
+  return roundMoney(Math.max(0, due - paid));
+};
+
+const computeSelectedTotal = (student: any, months: string[]): number =>
+  roundMoney(months.reduce((sum, m) => sum + getMonthRemaining(student, m), 0));
+
 export default function PaiementsPage() {
   const [students, setStudents] = useState<any[]>([]);
   const [classes, setClasses] = useState<any[]>([]);
@@ -55,11 +74,13 @@ export default function PaiementsPage() {
   // Modale de saisie de paiement
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
   const [selectedStudent, setSelectedStudent] = useState<any | null>(null);
-  const [selectedMonth, setSelectedMonth] = useState<string>("octobre");
+  const [initialClickedMonth, setInitialClickedMonth] = useState<string | null>(null);
+  const [selectedMonths, setSelectedMonths] = useState<string[]>([]);
   const [inputAmount, setInputAmount] = useState<number>(100);
   const [paymentMethod, setPaymentMethod] = useState<"Espèces" | "Chèque" | "Virement">("Espèces");
   const [inputNotes, setInputNotes] = useState<string>("");
   const [savingPayment, setSavingPayment] = useState(false);
+  const [paymentError, setPaymentError] = useState<string | null>(null);
 
   // Modale d'impression de Reçu A4 (2 exemplaires conformes)
   const [receiptData, setReceiptData] = useState<ReceiptData | null>(null);
@@ -154,14 +175,16 @@ export default function PaiementsPage() {
 
   const openPaymentModal = (student: any, month: string) => {
     setSelectedStudent(student);
-    setSelectedMonth(month);
+    setInitialClickedMonth(month);
     setPaymentJustSaved(null);
+    setPaymentError(null);
     const monthData = student.months[month];
-    const due = monthData?.dueAmount || student.monthlyTarif || 100;
-    // Si déjà payé ou acompte, initialiser avec le reste ou montant plein
-    const currentPaid = monthData?.paidAmount || 0;
-    const remainingForMonth = Math.max(0, due - currentPaid);
-    setInputAmount(remainingForMonth > 0 ? remainingForMonth : due);
+    const isAlreadyPaid = monthData?.status === "paid";
+
+    // Empêcher la pré-sélection d'un mois déjà entièrement réglé
+    const initialSelection = isAlreadyPaid ? [] : [month];
+    setSelectedMonths(initialSelection);
+    setInputAmount(computeSelectedTotal(student, initialSelection));
 
     // Déterminer le mode de règlement si déjà saisi
     let existingMethod: "Espèces" | "Chèque" | "Virement" = "Espèces";
@@ -185,11 +208,41 @@ export default function PaiementsPage() {
     setPaymentModalOpen(true);
   };
 
+  const toggleMonthSelection = (month: string) => {
+    if (!selectedStudent) return;
+    if (selectedStudent.months[month]?.status === "paid") return;
+
+    const exists = selectedMonths.includes(month);
+    const nextMonths = exists
+      ? selectedMonths.filter((m) => m !== month)
+      : [...selectedMonths, month].sort(
+          (a, b) => schoolMonths.indexOf(a as any) - schoolMonths.indexOf(b as any)
+        );
+
+    setSelectedMonths(nextMonths);
+    setInputAmount(computeSelectedTotal(selectedStudent, nextMonths));
+    setPaymentError(null);
+  };
+
+  const selectedTotalDue = selectedStudent
+    ? computeSelectedTotal(selectedStudent, selectedMonths)
+    : 0;
+  const isOverpaid =
+    selectedMonths.length > 0 && inputAmount > selectedTotalDue + 0.001;
+  const isZeroMulti = selectedMonths.length > 1 && inputAmount <= 0;
+  const isInvalidAmount =
+    selectedMonths.length === 0 ||
+    Number.isNaN(inputAmount) ||
+    inputAmount < 0 ||
+    isOverpaid ||
+    isZeroMulti;
+
   const handleSavePayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedStudent || !selectedMonth) return;
+    if (!selectedStudent || selectedMonths.length === 0 || isInvalidAmount) return;
 
     setSavingPayment(true);
+    setPaymentError(null);
     try {
       const finalNotes = inputNotes.trim()
         ? `${paymentMethod} - ${inputNotes.trim()}`
@@ -200,59 +253,115 @@ export default function PaiementsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           studentId: selectedStudent.id,
-          month: selectedMonth,
-          amount: Number(inputAmount),
+          months: selectedMonths,
+          amount: roundMoney(Number(inputAmount)),
           notes: finalNotes,
         }),
       });
 
       const data = await res.json();
-      if (data.success) {
-        // Célébration discrète avec confettis si paiement complet !
-        if (data.isFullyPaid) {
-          confetti({
-            particleCount: 50,
-            spread: 60,
-            origin: { y: 0.7 },
-            colors: ["#10B981", "#6366F1", "#06B6D4"],
-          });
-        }
+      if (!res.ok || !data.success) {
+        setPaymentError(data.error || "Erreur lors de l'enregistrement du paiement.");
+        return;
+      }
 
-        const newAmount = Number(inputAmount);
+      // Célébration discrète avec confettis si paiement complet !
+      if (data.isFullyPaid) {
+        confetti({
+          particleCount: 50,
+          spread: 60,
+          origin: { y: 0.7 },
+          colors: ["#10B981", "#6366F1", "#06B6D4"],
+        });
+      }
 
-        // Formatage Niveau et Classe SANS AUCUNE PARENTHÈSE
-        const levelFormatted = selectedStudent.section
-          ? `${selectedStudent.level} ${selectedStudent.section}`
-          : selectedStudent.level;
-        const classFormatted = selectedStudent.className || "Non affecté";
+      const savedList: any[] = Array.isArray(data.payments)
+        ? data.payments
+        : data.payment
+        ? [data.payment]
+        : [];
+      const paidMonths: string[] = Array.isArray(data.months)
+        ? data.months
+        : savedList.map((p) => p.month);
+      const newAmount =
+        typeof data.totalPaidNow === "number"
+          ? data.totalPaidNow
+          : roundMoney(Number(inputAmount));
 
-        const academicYear = schoolSettings?.academic_year || "2026-2027";
-        const yearPrefix = academicYear.split("-")[0] || new Date().getFullYear();
-        // Numéro de reçu séquentiel unique retourné par la base de données
-        const receiptNo = data.payment?.receiptNo || `REC-${yearPrefix}-1001`;
-
-        const savedReceipt: ReceiptData = {
-          receiptNo,
-          academicYear,
-          studentName: `${selectedStudent.lastName} ${selectedStudent.firstName}`,
-          level: levelFormatted,
-          className: classFormatted,
-          month: selectedMonth,
-          amountPaid: newAmount,
-          paymentMethod,
-          date: data.payment?.paidAt ? new Date(data.payment.paidAt) : new Date(),
-          schoolName: schoolSettings?.school_name || "معهد الامتياز الخاص",
-          schoolNameFr: schoolSettings?.school_name_fr || "Institut Privé d'Excellence",
-          schoolPhone: schoolSettings?.school_phone || "+216 71 888 999",
-          schoolAddress: schoolSettings?.school_address || "Avenue Habib Bourguiba, Tunis",
-          schoolLogo: schoolSettings?.school_logo || "/logo-transparent.png",
+      // Mise à jour immédiate de l'état local des mois concernés (sans toucher aux autres mois)
+      if (savedList.length > 0) {
+        const applyStudentUpdates = (st: any) => {
+          const updatedMonths = { ...st.months };
+          for (const p of savedList) {
+            const due = p.dueAmount ?? st.monthlyTarif ?? 100;
+            updatedMonths[p.month] = {
+              status: p.amount >= due ? "paid" : p.amount > 0 ? "partial" : "unpaid",
+              paidAmount: p.amount,
+              dueAmount: due,
+              date: p.paidAt,
+              notes: p.notes,
+              paymentId: p.id,
+              receiptNo: p.receiptNo,
+            };
+          }
+          const newTotalPaid = roundMoney(
+            schoolMonths.reduce(
+              (sum, m) => sum + (updatedMonths[m]?.paidAmount || 0),
+              0
+            )
+          );
+          return {
+            ...st,
+            months: updatedMonths,
+            totalPaid: newTotalPaid,
+            remaining: roundMoney(Math.max(0, st.annualTotal - newTotalPaid)),
+          };
         };
 
-        setPaymentJustSaved(savedReceipt);
-        fetchPayments();
+        setStudents((prev) =>
+          prev.map((st) =>
+            st.id === selectedStudent.id ? applyStudentUpdates(st) : st
+          )
+        );
+        setSelectedStudent((prev: any) =>
+          prev && prev.id === selectedStudent.id ? applyStudentUpdates(prev) : prev
+        );
       }
+
+      // Formatage Niveau et Classe SANS AUCUNE PARENTHÈSE
+      const levelFormatted = selectedStudent.section
+        ? `${selectedStudent.level} ${selectedStudent.section}`
+        : selectedStudent.level;
+      const classFormatted = selectedStudent.className || "Non affecté";
+
+      const academicYear = schoolSettings?.academic_year || "2026-2027";
+      const yearPrefix = academicYear.split("-")[0] || new Date().getFullYear();
+      // Numéro de reçu séquentiel unique retourné par la base de données
+      const receiptNo =
+        data.receiptNo || data.payment?.receiptNo || `REC-${yearPrefix}-1001`;
+
+      const savedReceipt: ReceiptData = {
+        receiptNo,
+        academicYear,
+        studentName: `${selectedStudent.lastName} ${selectedStudent.firstName}`,
+        level: levelFormatted,
+        className: classFormatted,
+        month: (paidMonths.length > 0 ? paidMonths : selectedMonths).join(", "),
+        amountPaid: newAmount,
+        paymentMethod,
+        date: data.payment?.paidAt ? new Date(data.payment.paidAt) : new Date(),
+        schoolName: schoolSettings?.school_name || "معهد الامتياز الخاص",
+        schoolNameFr: schoolSettings?.school_name_fr || "Institut Privé d'Excellence",
+        schoolPhone: schoolSettings?.school_phone || "+216 71 888 999",
+        schoolAddress: schoolSettings?.school_address || "Avenue Habib Bourguiba, Tunis",
+        schoolLogo: schoolSettings?.school_logo || "/logo-transparent.png",
+      };
+
+      setPaymentJustSaved(savedReceipt);
+      fetchPayments();
     } catch (err) {
       console.error(err);
+      setPaymentError("Erreur réseau. Veuillez réessayer.");
     } finally {
       setSavingPayment(false);
     }
@@ -535,12 +644,16 @@ export default function PaiementsPage() {
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="w-full max-w-md p-6 sm:p-8 rounded-3xl glass-card bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl"
+              className="w-full max-w-lg max-h-[90vh] overflow-y-auto p-6 sm:p-8 rounded-3xl glass-card bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl"
             >
               <div className="flex items-center justify-between mb-4">
                 <div>
                   <h3 className="text-lg font-bold text-slate-900 dark:text-white">
-                    Paiement du mois de {selectedMonth}
+                    {selectedMonths.length > 1
+                      ? `Paiement de ${selectedMonths.length} mois`
+                      : selectedMonths.length === 1
+                      ? `Paiement du mois de ${selectedMonths[0]}`
+                      : "Paiement des frais de scolarité"}
                   </h3>
                   <p className="text-xs text-slate-400">
                     {selectedStudent.lastName} {selectedStudent.firstName} &bull; {selectedStudent.className}
@@ -565,7 +678,13 @@ export default function PaiementsPage() {
                       Paiement enregistré avec succès !
                     </h3>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                      {selectedStudent.lastName} {selectedStudent.firstName} &bull; Mois : {selectedMonth}
+                      {selectedStudent.lastName} {selectedStudent.firstName} &bull; Mois :{" "}
+                      {formatMonthsList(
+                        paymentJustSaved.month
+                          .split(",")
+                          .map((m) => m.trim())
+                          .filter(Boolean)
+                      )}
                     </p>
                     <div className="mt-2 text-2xl font-black font-mono text-emerald-600 dark:text-emerald-400">
                       {paymentJustSaved.amountPaid} DT
@@ -602,17 +721,107 @@ export default function PaiementsPage() {
                 </div>
               ) : (
                 <form onSubmit={handleSavePayment} className="space-y-4">
-                  <div className="p-4 rounded-2xl bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-100 dark:border-indigo-900/50 flex justify-between items-center text-xs">
+                  {/* Sélection multiple des mois */}
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        Mois à régler :
+                      </label>
+                      <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                        {selectedMonths.length} sélectionné{selectedMonths.length > 1 ? "s" : ""}
+                      </span>
+                    </div>
+
+                    {initialClickedMonth &&
+                      selectedStudent.months[initialClickedMonth]?.status === "paid" && (
+                        <div className="mb-2 p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs flex items-center gap-2">
+                          <CheckCircle2 className="w-4 h-4 shrink-0" />
+                          <span>
+                            Le mois de <strong>{initialClickedMonth}</strong> est déjà payé.
+                            Vous pouvez imprimer son reçu ou sélectionner d&apos;autres mois non payés.
+                          </span>
+                        </div>
+                      )}
+
+                    <div className="grid grid-cols-3 gap-2">
+                      {schoolMonths.map((m) => {
+                        const mData = selectedStudent.months[m];
+                        const isPaid = mData?.status === "paid";
+                        const isPartial = mData?.status === "partial";
+                        const isSelected = selectedMonths.includes(m);
+                        const remaining = getMonthRemaining(selectedStudent, m);
+
+                        return (
+                          <button
+                            key={m}
+                            type="button"
+                            disabled={isPaid}
+                            onClick={() => toggleMonthSelection(m)}
+                            aria-pressed={isSelected}
+                            className={`p-2.5 rounded-2xl border text-left transition flex flex-col gap-1 ${
+                              isPaid
+                                ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-emerald-300 opacity-75 cursor-not-allowed"
+                                : isSelected
+                                ? "bg-indigo-600/10 border-indigo-500 text-indigo-700 dark:text-indigo-200 ring-1 ring-indigo-500/30 cursor-pointer"
+                                : isPartial
+                                ? "bg-amber-500/10 border-amber-500/25 text-amber-700 dark:text-amber-300 hover:border-amber-500/50 cursor-pointer"
+                                : "bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-indigo-400 cursor-pointer"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1 w-full">
+                              <span className="text-xs font-bold capitalize truncate">
+                                {m}
+                              </span>
+                              {isPaid ? (
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                              ) : (
+                                <span
+                                  className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 transition ${
+                                    isSelected
+                                      ? "bg-indigo-600 border-indigo-600 text-white"
+                                      : "bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-600"
+                                  }`}
+                                >
+                                  {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-[10px] font-mono opacity-85">
+                              {isPaid
+                                ? "Payé"
+                                : isPartial
+                                ? `Reste: ${remaining} DT`
+                                : `${remaining} DT`}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {paymentError && (
+                    <div className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-400 text-xs font-semibold flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{paymentError}</span>
+                    </div>
+                  )}
+
+                  <div className="p-4 rounded-2xl bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-100 dark:border-indigo-900/50 flex justify-between items-center text-xs gap-3">
                     <div>
-                      <span className="text-slate-400 block">Tarif officiel pour ce niveau :</span>
+                      <span className="text-slate-400 block">
+                        Tarif officiel : {formatCurrency(selectedStudent.monthlyTarif)} / mois
+                      </span>
                       <span className="font-bold text-sm text-indigo-700 dark:text-indigo-300">
-                        {formatCurrency(selectedStudent.monthlyTarif)} / mois
+                        {selectedMonths.length > 0
+                          ? `Total (${selectedMonths.length} mois) : ${formatCurrency(selectedTotalDue)}`
+                          : "Aucun mois sélectionné"}
                       </span>
                     </div>
                     <button
                       type="button"
-                      onClick={() => setInputAmount(selectedStudent.monthlyTarif)}
-                      className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-semibold text-[11px]"
+                      disabled={selectedMonths.length === 0}
+                      onClick={() => setInputAmount(selectedTotalDue)}
+                      className="px-2.5 py-1.5 rounded-lg bg-indigo-600 disabled:opacity-40 text-white font-semibold text-[11px] shrink-0 cursor-pointer disabled:cursor-not-allowed"
                     >
                       Montant total
                     </button>
@@ -625,18 +834,36 @@ export default function PaiementsPage() {
                     <input
                       type="number"
                       min="0"
-                      step="5"
+                      max={selectedTotalDue > 0 ? selectedTotalDue : undefined}
+                      step="any"
                       required
+                      disabled={selectedMonths.length === 0}
                       value={inputAmount}
-                      onChange={(e) => setInputAmount(Number(e.target.value))}
-                      className="w-full px-4 py-3 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-lg font-mono font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                      onChange={(e) => {
+                        setInputAmount(e.target.value === "" ? 0 : Number(e.target.value));
+                        setPaymentError(null);
+                      }}
+                      className="w-full px-4 py-3 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-lg font-mono font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40 disabled:opacity-50"
                     />
-                    {inputAmount < selectedStudent.monthlyTarif && (
-                      <p className="text-xs text-amber-600 mt-1">
-                        Paiement partiel : Reste à payer pour ce mois ={" "}
-                        <strong>{selectedStudent.monthlyTarif - inputAmount} DT</strong>
+                    {selectedMonths.length === 0 ? (
+                      <p className="text-xs text-slate-400 mt-1">
+                        Sélectionnez au moins un mois non payé pour enregistrer un paiement.
                       </p>
-                    )}
+                    ) : isOverpaid ? (
+                      <p className="text-xs text-rose-600 mt-1 font-semibold">
+                        Le montant saisi dépasse le total dû ({formatCurrency(selectedTotalDue)}).
+                      </p>
+                    ) : isZeroMulti ? (
+                      <p className="text-xs text-rose-600 mt-1 font-semibold">
+                        Le montant doit être supérieur à 0 DT pour un paiement multi-mois.
+                      </p>
+                    ) : inputAmount < selectedTotalDue ? (
+                      <p className="text-xs text-amber-600 mt-1">
+                        Paiement partiel : Reste à payer{" "}
+                        {selectedMonths.length > 1 ? "pour ces mois" : "pour ce mois"} ={" "}
+                        <strong>{roundMoney(selectedTotalDue - inputAmount)} DT</strong>
+                      </p>
+                    ) : null}
                   </div>
 
                   <div>
@@ -675,24 +902,25 @@ export default function PaiementsPage() {
                     />
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
                     <div>
-                      {selectedStudent.months[selectedMonth]?.status !== "unpaid" && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            handleViewExistingReceipt(selectedStudent, selectedMonth);
-                            setPaymentModalOpen(false);
-                          }}
-                          className="px-3.5 py-2 rounded-xl bg-[#2B3F66]/10 hover:bg-[#2B3F66]/20 text-[#2B3F66] dark:text-indigo-400 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Printer className="w-3.5 h-3.5" />
-                          <span>Voir / Imprimer le reçu</span>
-                        </button>
-                      )}
+                      {initialClickedMonth &&
+                        selectedStudent.months[initialClickedMonth]?.status !== "unpaid" && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleViewExistingReceipt(selectedStudent, initialClickedMonth);
+                              setPaymentModalOpen(false);
+                            }}
+                            className="px-3.5 py-2 rounded-xl bg-[#2B3F66]/10 hover:bg-[#2B3F66]/20 text-[#2B3F66] dark:text-indigo-400 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            <span>Voir / Imprimer le reçu</span>
+                          </button>
+                        )}
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 ml-auto">
                       <button
                         type="button"
                         onClick={() => setPaymentModalOpen(false)}
@@ -702,8 +930,8 @@ export default function PaiementsPage() {
                       </button>
                       <button
                         type="submit"
-                        disabled={savingPayment}
-                        className="px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-colored-success flex items-center gap-1.5 cursor-pointer"
+                        disabled={savingPayment || isInvalidAmount}
+                        className="px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold shadow-colored-success flex items-center gap-1.5 cursor-pointer"
                       >
                         {savingPayment && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                         <span>Valider & Enregistrer</span>

@@ -132,9 +132,14 @@ export function ReceiptCopy({
 
           <div className="min-w-0">
             <span className="text-[8.5px] uppercase font-bold tracking-wider text-[#7A2E3A] block">
-              Mois Concerné
+              {data.month.includes(",") ? "Mois Concernés" : "Mois Concerné"}
             </span>
-            <span className="font-bold text-xs text-slate-900 capitalize block truncate">
+            <span
+              className={`font-bold text-xs text-slate-900 capitalize block ${
+                data.month.includes(",") ? "leading-tight break-words" : "truncate"
+              }`}
+              title={data.month}
+            >
               {data.month}
             </span>
           </div>

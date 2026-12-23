@@ -128,14 +128,44 @@ export const absenceSubmissionSchema = z.object({
   absentStudentIds: z.array(z.string()),
 });
 
-export const paymentSchema = z.object({
-  studentId: z.string().min(1, "Élève requis"),
-  month: z.enum(schoolMonths, {
-    errorMap: () => ({ message: "Mois invalide" }),
-  }),
-  amount: z.number().min(0, "Le montant ne peut pas être négatif"),
-  notes: z.string().optional(),
+const schoolMonthEnum = z.enum(schoolMonths, {
+  errorMap: () => ({ message: "Mois invalide" }),
 });
+
+export const paymentSchema = z
+  .object({
+    studentId: z.string().min(1, "Élève requis"),
+    month: schoolMonthEnum.optional(),
+    months: z
+      .array(schoolMonthEnum)
+      .min(1, "Veuillez sélectionner au moins un mois")
+      .optional(),
+    amount: z.number().finite("Montant invalide").min(0, "Le montant ne peut pas être négatif"),
+    notes: z.string().optional(),
+  })
+  .superRefine((data, ctx) => {
+    const hasSingle = Boolean(data.month);
+    const hasMultiple = Boolean(data.months && data.months.length > 0);
+
+    if (!hasSingle && !hasMultiple) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Veuillez sélectionner au moins un mois",
+        path: ["months"],
+      });
+    }
+
+    if (data.months) {
+      const unique = new Set(data.months);
+      if (unique.size !== data.months.length) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Un même mois ne peut pas être sélectionné deux fois",
+          path: ["months"],
+        });
+      }
+    }
+  });
 
 export const passwordChangeSchema = z.object({
   currentPassword: z.string().min(1, "Mot de passe actuel requis"),
